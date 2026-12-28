@@ -22,7 +22,8 @@ cat > "$STAGE/DEBIAN/control" <<CTL
 Package: qswm
 Version: $VERSION
 Architecture: $ARCH
-Maintainer: QSBSD <root@localhost>
+Maintainer: QSBSD <quardinimus@gmail.com>
+Homepage: https://github.com/QSBSD/QSWM
 Depends: $DEPS
 Recommends: suckless-tools
 Section: x11

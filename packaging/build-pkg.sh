@@ -23,8 +23,8 @@ version: "$VERSION"
 origin: x11-wm/qswm
 comment: "Minimalist window manager for Xorg"
 desc: "Minimalist window manager for Xorg"
-maintainer: "root@localhost"
-www: "https://localhost"
+maintainer: "quardinimus@gmail.com"
+www: "https://github.com/QSBSD/QSWM"
 prefix: /usr/local
 licenselogic: single
 licenses: [BSD2CLAUSE]

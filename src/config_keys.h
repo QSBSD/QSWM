@@ -4,15 +4,17 @@
 #include <xcb/xcb.h>
 #include "config.h"
 
-/* Регистрирует XGrabKey на root-окне для всех биндингов cfg, кроме
-   ACTION_ALTTAB (Alt+Tab грабится отдельно в alttab_init, см. пункт 4).
-   Как и в altTab.c, каждый биндинг грабится в 4 вариантах - с учётом
-   NumLock/CapsLock как "лишних" модификаторов. */
-void config_grab_keys(xcb_connection_t *conn, xcb_screen_t *screen, wm_config_t *cfg);
+/* Пассивный граб mods+keycode на root в 4 вариантах, чтобы NumLock/CapsLock
+   не мешали. keyboard_mode - XCB_GRAB_MODE_ASYNC или _SYNC. keycode == 0
+   игнорируется. */
+void config_grab_key(xcb_connection_t *conn, xcb_screen_t *screen, uint16_t mods,
+                      xcb_keycode_t keycode, uint8_t keyboard_mode);
 
-/* Ищет биндинг по событию KeyPress (state/keycode). state сравнивается
-   с отброшенными битами Lock/Mod2. Возвращает NULL, если не найдено. */
-const keybinding_t *config_find_binding(const wm_config_t *cfg, uint16_t state,
-                                         xcb_keycode_t keycode);
+/* Грабит все биндинги g_config. */
+void config_grab_keys(xcb_connection_t *conn, xcb_screen_t *screen);
+
+/* Ищет биндинг по state/keycode события KeyPress (Lock/NumLock отброшены).
+   Возвращает NULL, если не найден. */
+const keybinding_t *config_find_binding(uint16_t state, xcb_keycode_t keycode);
 
 #endif

@@ -97,7 +97,7 @@ int config_parse_combo(const char *value, uint16_t mod_mask,
     return 0;
 }
 
-int config_parse_hex_color(const char *val, double *out_r, double *out_g, double *out_b) {
+int config_parse_hex_color(const char *val, xcb_render_color_t *out) {
     const char *s = val;
     if (*s == '#') s++;
     if (strlen(s) != 6) return -1;
@@ -112,8 +112,9 @@ int config_parse_hex_color(const char *val, double *out_r, double *out_g, double
     buf[0] = s[4]; buf[1] = s[5];
     long bv = strtol(buf, NULL, 16);
 
-    *out_r = (double)rv / 255.0;
-    *out_g = (double)gv / 255.0;
-    *out_b = (double)bv / 255.0;
+    out->red   = (uint16_t)(rv * 257); /* 0..255 -> 0..65535 */
+    out->green = (uint16_t)(gv * 257);
+    out->blue  = (uint16_t)(bv * 257);
+    out->alpha = 0xffff;
     return 0;
 }

@@ -4,28 +4,15 @@
 #include <xcb/xcb.h>
 #include <xcb/render.h>
 
-/* PICTFORMAT, совместимый с данным visual экрана — нужен, чтобы создать
-   Picture прямо поверх уже существующего drawable (окна с этим
-   visual'ом), см. xrender_create_picture_for_visual() ниже. Возвращает
-   0, если подходящий формат не найден. */
-xcb_render_pictformat_t xrender_find_format_for_visual(xcb_connection_t *conn,
-                                                        xcb_visualid_t visual);
+/* Один раз за запуск запрашивает PICTFORMAT'ы: для root visual и ARGB32. */
+void xrender_init(xcb_connection_t *conn, xcb_screen_t *screen);
 
-/* Стандартный 32-битный ARGB-формат (8/8/8/8, alpha в старшем байте,
-   premultiplied по соглашению XRender) — для Picture поверх pixmap с
-   растеризованными SVG-иконками (см. icons.c). Возвращает 0, если
-   сервер его не поддерживает. */
-xcb_render_pictformat_t xrender_find_argb32_format(xcb_connection_t *conn);
+/* ARGB32 (premultiplied) для pixmap с SVG-иконками; 0, если его нет. */
+xcb_render_pictformat_t xrender_argb32_format(void);
 
-/* Находит формат под visual и создаёт Picture прямо на drawable (обычно
-   окно) с этим visual'ом — типовая пара вызовов, нужная и для titlebar
-   (window.c), и для оверлея alt-tab (altTab.c). Возвращает XCB_NONE,
-   если подходящий формат не найден; id самой Picture генерируется
-   внутри и возвращается вызывающему для последующего
-   xcb_render_free_picture(). */
-xcb_render_picture_t xrender_create_picture_for_visual(xcb_connection_t *conn,
-                                                        xcb_drawable_t drawable,
-                                                        xcb_visualid_t visual);
+/* Picture поверх окна с root visual; XCB_NONE, если формат не найден. */
+xcb_render_picture_t xrender_create_window_picture(xcb_connection_t *conn,
+                                                    xcb_window_t window);
 
 /* Переводит цвет в формате с плавающей точкой [0.0, 1.0] в
    xcb_render_color_t (компоненты 0..65535, которого ждёт RENDER).

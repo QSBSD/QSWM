@@ -8,6 +8,8 @@
 #include "snap.h"
 #include "window_drag.h"
 #include "ewmh.h"
+#include "atoms.h"
+#include "config.h"
 
 static client_t *clients = NULL;
 
@@ -69,6 +71,96 @@ static void fetch_wm_class(xcb_connection_t *conn, xcb_window_t win, char *out, 
     free(reply);
 }
 
+/* Сколько секунд после открытия ждать подходящий заголовок: без предела окно
+   (например, браузер) уходило бы в fullscreen при любой смене заголовка. */
+#define FULLSCREEN_RULE_SECONDS 10
+
+void window_apply_fullscreen_rule(xcb_connection_t *conn, xcb_screen_t *screen, client_t *c) {
+    if (!g_config.fullscreen_to_icon || c->fs_done || c->minimized) return;
+    if (time(NULL) - c->opened_at > FULLSCREEN_RULE_SECONDS) return;
+    if (c->icon_source != ICON_CUSTOM) return;
+
+    c->fs_done = 1;
+    if (!c->fullscreen) window_toggle_fullscreen(conn, screen, c);
+}
+
+/* Заголовок окна: сначала _NET_WM_NAME (UTF-8), затем WM_NAME. */
+static void fetch_title(xcb_connection_t *conn, xcb_window_t win, char *out, size_t outsz) {
+    xcb_atom_t props[2] = { g_atoms[ATOM_NET_WM_NAME], XCB_ATOM_WM_NAME };
+    out[0] = '\0';
+
+    for (int i = 0; i < 2 && !out[0]; i++) {
+        xcb_get_property_reply_t *r = xcb_get_property_reply(
+            conn, xcb_get_property(conn, 0, win, props[i], XCB_GET_PROPERTY_TYPE_ANY,
+                                    0, (uint32_t)(outsz / 4)), NULL);
+        if (!r) continue;
+        if (r->format == 8) {
+            size_t len = (size_t)xcb_get_property_value_length(r);
+            if (len >= outsz) len = outsz - 1;
+            memcpy(out, xcb_get_property_value(r), len);
+            out[len] = '\0';
+        }
+        free(r);
+    }
+}
+
+void window_handle_property_notify(xcb_connection_t *conn, xcb_screen_t *screen,
+                                    xcb_property_notify_event_t *e) {
+    if (e->atom != XCB_ATOM_WM_NAME && e->atom != g_atoms[ATOM_NET_WM_NAME]) return;
+
+    client_t *c = client_find_by_window(e->window);
+    if (!c) return;
+
+    char title[TITLE_MAX];
+    fetch_title(conn, c->win, title, sizeof(title));
+    if (strcmp(title, c->title) == 0) return;
+    memcpy(c->title, title, sizeof(title));
+
+    char path[ICON_PATH_MAX];
+    c->icon_source = icons_resolve(c->app_class, c->title, path, sizeof(path));
+    if (strcmp(path, c->icon_path) != 0) { /* перерисовка только при смене иконки */
+        memcpy(c->icon_path, path, strlen(path) + 1);
+        if (!c->minimized && !c->fullscreen && !c->snapped)
+            window_draw_decoration(conn, screen, c);
+    }
+
+    /* до первого Expose правило применит window_expose() после авто-maximize */
+    if (!c->pending_auto_maximize)
+        window_apply_fullscreen_rule(conn, screen, c);
+}
+
+typedef enum { KIND_NORMAL, KIND_DIALOG, KIND_UNFRAMED } window_kind_t;
+
+/* _NET_WM_WINDOW_TYPE и WM_TRANSIENT_FOR */
+static window_kind_t window_kind(xcb_connection_t *conn, xcb_window_t win) {
+    window_kind_t kind = KIND_NORMAL;
+
+    xcb_get_property_reply_t *r = xcb_get_property_reply(conn,
+        xcb_get_property(conn, 0, win, g_atoms[ATOM_NET_WM_WINDOW_TYPE],
+                          XCB_ATOM_ATOM, 0, 16), NULL);
+    if (r && r->format == 32 && xcb_get_property_value_length(r) >= 4) {
+        xcb_atom_t type = *(xcb_atom_t *)xcb_get_property_value(r);
+        if (type == g_atoms[ATOM_NET_WM_WINDOW_TYPE_DOCK] ||
+            type == g_atoms[ATOM_NET_WM_WINDOW_TYPE_DESKTOP] ||
+            type == g_atoms[ATOM_NET_WM_WINDOW_TYPE_SPLASH] ||
+            type == g_atoms[ATOM_NET_WM_WINDOW_TYPE_NOTIFICATION])
+            kind = KIND_UNFRAMED;
+        else if (type == g_atoms[ATOM_NET_WM_WINDOW_TYPE_DIALOG] ||
+                 type == g_atoms[ATOM_NET_WM_WINDOW_TYPE_UTILITY])
+            kind = KIND_DIALOG;
+    }
+    free(r);
+
+    if (kind == KIND_NORMAL) {
+        r = xcb_get_property_reply(conn,
+            xcb_get_property(conn, 0, win, XCB_ATOM_WM_TRANSIENT_FOR,
+                              XCB_ATOM_WINDOW, 0, 1), NULL);
+        if (r && xcb_get_property_value_length(r) >= 4) kind = KIND_DIALOG;
+        free(r);
+    }
+    return kind;
+}
+
 /* Баг №7: пассивный грэб клика (баг №1) ставился на клиентское окно
    один раз при window_manage() и никогда не снимался — в том числе
    пока это окно было АКТИВНЫМ/сфокусированным. Между ButtonPress и
@@ -92,7 +184,7 @@ static void fetch_wm_class(xcb_connection_t *conn, xcb_window_t win, char *out, 
 void window_grab_click_to_focus(xcb_connection_t *conn, xcb_window_t win) {
     xcb_grab_button(conn, 1, win,
                      XCB_EVENT_MASK_BUTTON_PRESS,
-                     XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC,
+                     XCB_GRAB_MODE_SYNC, XCB_GRAB_MODE_ASYNC,
                      XCB_NONE, XCB_NONE,
                      XCB_BUTTON_INDEX_ANY, XCB_MOD_MASK_ANY);
 }
@@ -105,12 +197,29 @@ void window_ungrab_click_to_focus(xcb_connection_t *conn, xcb_window_t win) {
    грэб клика, баг №7): снимает грэб с нового фокуса и возвращает его
    старому, потерявшему фокус. c == NULL — снять фокус со всех (клик по
    столу/закрытие последнего окна). */
+void window_update_border(xcb_connection_t *conn, const client_t *c) {
+    uint32_t bw = (c->maximized || c->fullscreen || c->snapped) ? 0 : FRAME_BORDER;
+    xcb_configure_window(conn, c->frame, XCB_CONFIG_WINDOW_BORDER_WIDTH, &bw);
+}
+
+void window_focus_last(xcb_connection_t *conn, xcb_screen_t *screen) {
+    client_t *c = clients;
+    while (c && c->minimized) c = c->next;
+    if (c) {
+        uint32_t stack_mode = XCB_STACK_MODE_ABOVE;
+        xcb_configure_window(conn, c->frame, XCB_CONFIG_WINDOW_STACK_MODE, &stack_mode);
+    }
+    window_set_focus(conn, screen, c);
+}
+
 void window_set_focus(xcb_connection_t *conn, xcb_screen_t *screen, client_t *c) {
     client_t *prev = window_focused_client(conn);
     if (prev && prev != c)
         window_grab_click_to_focus(conn, prev->win);
 
     if (c) {
+        client_remove(c); /* список хранится в порядке использования */
+        client_add(c);
         window_ungrab_click_to_focus(conn, c->win);
         xcb_set_input_focus(conn, XCB_INPUT_FOCUS_POINTER_ROOT, c->win, XCB_CURRENT_TIME);
         ewmh_set_active_window(conn, screen, c->win);
@@ -157,22 +266,25 @@ static void refocus_after_removal(xcb_connection_t *conn, xcb_screen_t *screen,
     xcb_window_t focused = fr->focus;
     free(fr);
 
-    if (focused != removed_win) return; /* фокус был не на этом окне — не трогаем */
+    /* после уничтожения окна X сам переносит фокус на PointerRoot */
+    if (focused != removed_win && window_focused_client(conn)) return;
 
-    if (clients) {
-        uint32_t stack_mode = XCB_STACK_MODE_ABOVE;
-        xcb_configure_window(conn, clients->frame, XCB_CONFIG_WINDOW_STACK_MODE, &stack_mode);
-        /* removed_win к этому моменту уже удалён из clients и его frame
-           уничтожен вызывающей стороной, поэтому window_focused_client()
-           внутри window_set_focus() ничего для него не найдёт (client_t
-           уже нет) и просто не будет пытаться вернуть ему грэб клика. */
-        window_set_focus(conn, screen, clients);
-    } else {
-        window_set_focus(conn, screen, NULL);
-    }
+    window_focus_last(conn, screen);
 }
 
 void window_manage(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t win) {
+    if (client_find_by_window(win)) { /* MapRequest уже управляемого окна */
+        xcb_map_window(conn, win);
+        return;
+    }
+
+    /* панели, доки, заставки и уведомления - без рамки */
+    window_kind_t kind = window_kind(conn, win);
+    if (kind == KIND_UNFRAMED) {
+        xcb_map_window(conn, win);
+        return;
+    }
+
     xcb_get_geometry_cookie_t gc = xcb_get_geometry(conn, win);
     xcb_get_geometry_reply_t *geom = xcb_get_geometry_reply(conn, gc, NULL);
 
@@ -183,13 +295,13 @@ void window_manage(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t wi
     free(geom);
 
     xcb_window_t frame = xcb_generate_id(conn);
-    uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK;
-    uint32_t values[2] = {
+    uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_EVENT_MASK;
+    uint32_t values[3] = {
+        screen->black_pixel,
         screen->black_pixel,
         XCB_EVENT_MASK_EXPOSURE |
         XCB_EVENT_MASK_BUTTON_PRESS |
         XCB_EVENT_MASK_BUTTON_RELEASE |
-        XCB_EVENT_MASK_POINTER_MOTION |
         /* focus-follows-mouse (window_handle_enter_notify()): без этого
            переход указателя на неактивное окно не фокусирует его — нужен
            клик, как раньше. */
@@ -198,18 +310,22 @@ void window_manage(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t wi
            потомок frame, а не root) не долетают до wm_run() — окно
            закрывается на стороне приложения, а его frame остаётся висеть,
            потому что window_unmanage() никогда не вызывается. */
-        XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY
+        XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY |
+        /* иначе ConfigureRequest клиента не доходит до WM */
+        XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT
     };
 
     xcb_create_window(conn, XCB_COPY_FROM_PARENT, frame, screen->root,
-                       x, y, w, (uint16_t)(h + window_titlebar_height()), 1,
+                       x, y, w, (uint16_t)(h + g_config.titlebar_height), FRAME_BORDER,
                        XCB_WINDOW_CLASS_INPUT_OUTPUT, screen->root_visual,
                        mask, values);
 
     uint32_t border_width = 0;
     xcb_configure_window(conn, win, XCB_CONFIG_WINDOW_BORDER_WIDTH, &border_width);
 
-    xcb_reparent_window(conn, win, frame, 0, window_titlebar_height());
+    /* при выходе или падении WM X-сервер сам вернёт окно на root */
+    xcb_change_save_set(conn, XCB_SET_MODE_INSERT, win);
+    xcb_reparent_window(conn, win, frame, 0, g_config.titlebar_height);
 
     /* Пассивный grab кнопки на самом клиентском окне (баг №1): без него
        клик в рабочей области окна уходит напрямую приложению и никогда
@@ -231,13 +347,19 @@ void window_manage(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t wi
     c->frame = frame;
     c->x = x; c->y = y;
     c->width = w; c->height = h;
-    c->maximized = 0;
+    c->normal = (xcb_rectangle_t){ x, y, w, h };
     c->min_width = MIN_WIDTH;
     c->min_height = MIN_HEIGHT;
     c->max_width = 0;
     c->max_height = 0;
     window_fetch_normal_hints(conn, c); /* WM_NORMAL_HINTS: PMinSize/PMaxSize, если клиент их выставил */
     fetch_wm_class(conn, win, c->app_class, sizeof(c->app_class));
+    /* подписка на смену заголовка; читаем после неё, чтобы не пропустить */
+    uint32_t prop_mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
+    xcb_change_window_attributes(conn, win, XCB_CW_EVENT_MASK, &prop_mask);
+    fetch_title(conn, win, c->title, sizeof(c->title));
+    c->opened_at = time(NULL);
+    c->icon_source = icons_resolve(c->app_class, c->title, c->icon_path, sizeof(c->icon_path));
     client_add(c);
     wm_state_set(conn, win, WM_STATE_NORMAL);
     ewmh_update_wm_state(conn, c);
@@ -245,10 +367,7 @@ void window_manage(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t wi
 
     /* Новое окно открывается развёрнутым (кнопка □ между "-" и "×" в
        titlebar / хоткей maximize) - так же, как если бы пользователь сам
-       нажал её сразу после появления окна. saved_x/y/width/height внутри
-       window_toggle_maximize() запоминают исходную геометрию (x/y/w/h
-       выше), поэтому повторное нажатие □ вернёт окно к его "естественному"
-       размеру, как обычно.
+       нажал её сразу после появления окна. Повторное нажатие □ возвращает c->normal.
        Сам вызов отложен до первого Expose (window_expose(),
        window_decoration.c) - см. pending_auto_maximize в window.h: если
        максимизировать прямо здесь, клиент ещё не успел закончить
@@ -256,7 +375,8 @@ void window_manage(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t wi
        размер окна для пересчёта координат курсора именно в этот момент),
        и resize, прилетевший настолько рано, там не переучитывается —
        клики потом мимо, пока не переключить fullscreen/maximize туда-обратно. */
-    c->pending_auto_maximize = 1;
+    c->pending_auto_maximize = (kind == KIND_NORMAL);
+    c->fs_done = (kind != KIND_NORMAL);
 
     /* без этого свежесозданное окно не получает клавиатурный ввод, пока
        пользователь не переключится на него через Alt+Tab. window_set_focus()
@@ -264,7 +384,6 @@ void window_manage(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t wi
        выше, и возвращает грэб предыдущему сфокусированному окну. */
     window_set_focus(conn, screen, c);
 
-    xcb_flush(conn);
     window_draw_decoration(conn, screen, c);
 }
 
@@ -274,12 +393,10 @@ void window_unmanage(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t 
 
     if (c->deco_picture != XCB_NONE) xcb_render_free_picture(conn, c->deco_picture);
     xcb_destroy_window(conn, c->frame);
-    snap_client_removed(c); /* до free(c) — иначе held_client в snap.c повиснет */
     window_drag_client_removed(conn, c); /* до free(c) — иначе g_window_drag.client повиснет */
     client_remove(c);
     free(c);
     ewmh_client_removed(conn, screen, win);
-    xcb_flush(conn);
 
     refocus_after_removal(conn, screen, win);
 }
@@ -298,17 +415,16 @@ void window_withdraw(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t 
        xcb_destroy_window(frame) заберёт с собой и всё ещё дочерний win,
        хотя приложение не собиралось его уничтожать (оно может позже
        снова смапить то же окно, и тогда придёт новый MapRequest). */
-    xcb_reparent_window(conn, win, screen->root, c->x, (int16_t)(c->y + window_titlebar_height()));
+    xcb_reparent_window(conn, win, screen->root, c->x, (int16_t)(c->y + g_config.titlebar_height));
+    xcb_change_save_set(conn, XCB_SET_MODE_DELETE, win);
     wm_state_set(conn, win, WM_STATE_WITHDRAWN);
 
     if (c->deco_picture != XCB_NONE) xcb_render_free_picture(conn, c->deco_picture);
     xcb_destroy_window(conn, c->frame);
-    snap_client_removed(c); /* до free(c) — иначе held_client в snap.c повиснет */
     window_drag_client_removed(conn, c); /* до free(c) — иначе g_window_drag.client повиснет */
     client_remove(c);
     free(c);
     ewmh_client_removed(conn, screen, win);
-    xcb_flush(conn);
 
     refocus_after_removal(conn, screen, win);
 }

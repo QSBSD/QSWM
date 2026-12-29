@@ -9,27 +9,19 @@
    window_manage()/alttab_draw(). */
 void icons_init(xcb_connection_t *conn, xcb_screen_t *screen);
 
-/* Каталог из [icons].dir config.conf: для ЛЮБОГО app_class сначала
-   ищется "{dir}/{app_class}.svg" (и вариант в нижнем регистре), раньше
-   системных icon-тем. dir копируется по значению; dir == NULL или "" -
-   проверка каталога отключается. */
-void icons_set_custom_dir(const char *dir);
+#define ICON_PATH_MAX 512
 
-/* Рисует SVG-иконку приложения app_class (обычно WM_CLASS окна) в
-   Picture dst, вписывая её в квадрат [x, y, size, size]. Сначала
-   проверяется каталог из icons_set_custom_dir() ([icons].dir в
-   config.conf); если там иконки нет, ищется на диске в стандартных
-   путях icon-тем (hicolor, Adwaita, breeze, pixmaps). Рендерится через
-   nanosvg/nanosvgrast в ARGB32-буфер нужного размера, заливается в
-   offscreen pixmap и компонуется в dst через xcb_render_composite()
-   (PictOpOver). Результат (pixmap + Picture) кэшируется по паре (имя,
-   размер) — включая отрицательный результат, чтобы не бить по диску
-   повторно при каждой перерисовке.
+typedef enum { ICON_NONE, ICON_SYSTEM, ICON_CUSTOM } icon_source_t;
 
-   Возвращает 1, если иконка найдена и отрисована. Возвращает 0, если
-   подходящий SVG не найден — в этом случае вызывающий код (window.c /
-   altTab.c) сам рисует запасную заглушку-квадрат. */
-int icons_draw(xcb_render_picture_t dst, const char *app_class,
+/* Поиск SVG на диске: {dir}/{app_class}.svg, затем {dir}/NAME.svg по слову
+   NAME в заголовке, затем системные темы по app_class. path пуст при
+   ICON_NONE. Результат хранит вызывающий код. */
+icon_source_t icons_resolve(const char *app_class, const char *title,
+                             char *path, size_t pathsz);
+
+/* Рисует уже найденный SVG в квадрате [x, y, size, size]. Растр кэшируется по
+   паре (путь, размер). Возвращает 0, если path пуст или файл не отрисовался. */
+int icons_draw(xcb_render_picture_t dst, const char *path,
                int16_t x, int16_t y, uint16_t size);
 
 /* Глифы кнопок декорации ("− □ ×"). Это простая геометрия (линия,

@@ -1,3 +1,4 @@
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -8,6 +9,7 @@ void config_spawn_command(const char *cmd) {
     pid_t pid = fork();
     if (pid < 0) return;
     if (pid == 0) {
+        signal(SIGCHLD, SIG_DFL);
         setsid();
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127); /* execl не вернулся - команда не найдена */
@@ -15,8 +17,8 @@ void config_spawn_command(const char *cmd) {
     /* родитель не ждёт запущенный процесс: сирота подхватывается init'ом */
 }
 
-void config_spawn_launcher(const wm_config_t *cfg) {
-    config_spawn_command(cfg->launcher_cmd);
+void config_spawn_launcher(void) {
+    config_spawn_command(g_config.launcher_cmd);
 }
 
 /* Ищет autostart-скрипт в ~/.config/QSWM и запускает его через sh, если
@@ -37,6 +39,7 @@ void config_run_autostart(void) {
         pid_t pid = fork();
         if (pid < 0) return;
         if (pid == 0) {
+            signal(SIGCHLD, SIG_DFL);
             setsid();
             execl("/bin/sh", "sh", path, (char *)NULL);
             _exit(127); /* execl не вернулся - интерпретатор не найден */

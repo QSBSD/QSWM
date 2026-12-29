@@ -2,6 +2,7 @@
 #define MYWM_CONFIG_PARSE_H
 
 #include <xcb/xcb.h>
+#include <xcb/render.h>
 
 /* trim() и streq_ci() используются и разбором комбинаций клавиш
    (config_parse.c), и самим config_load() (config.c) при разборе INI. */
@@ -20,10 +21,8 @@ uint16_t config_modmask_from_name(const char *name);
 int config_parse_combo(const char *value, uint16_t mod_mask,
                         uint16_t *out_mods, xcb_keysym_t *out_keysym);
 
-/* Разбирает цвет вида "#RRGGBB" (решётка не обязательна) в компоненты
-   [0.0, 1.0] для xrender_color_rgba(). Возвращает -1, если строка не
-   похожа на 6-значный hex-цвет (значение при этом не трогается —
-   остаётся действующий дефолт). */
-int config_parse_hex_color(const char *val, double *out_r, double *out_g, double *out_b);
+/* Разбирает цвет "#RRGGBB" (решётка не обязательна). Возвращает -1 и не
+   трогает out, если строка не похожа на 6-значный hex-цвет. */
+int config_parse_hex_color(const char *val, xcb_render_color_t *out);
 
 #endif

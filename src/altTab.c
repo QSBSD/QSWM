@@ -9,14 +9,13 @@
 #include "altTab_render.h"
 #include "window.h"
 #include "config.h"
-#include "config_numlock.h"
+#include "config_keys.h"
 #include "xrender_util.h"
 #include "ewmh.h"
 #include "wm.h"
 
 #define MAX_ITEMS   64   /* верхняя граница на число одновременно открытых окон */
 
-static xcb_key_symbols_t *keysyms       = NULL;
 static xcb_keycode_t      tab_keycode   = 0;
 static xcb_keycode_t      alt_l_keycode = 0;
 static xcb_keycode_t      alt_r_keycode = 0;
@@ -41,27 +40,6 @@ static xcb_window_t snapshot[MAX_ITEMS];
 static int          snapshot_count = 0;
 static uint16_t     overlay_w, overlay_h;
 
-/* Вертикальная позиция оверлея из [appearance].alttab_position (пункт 6).
-   0 = center (по умолчанию), 1 = top, 2 = bottom. Горизонтально оверлей
-   всегда центрирован — ТЗ и config.conf.example не описывают отдельного
-   горизонтального смещения. */
-typedef enum { ALTTAB_POS_CENTER = 0, ALTTAB_POS_TOP, ALTTAB_POS_BOTTOM } alttab_pos_t;
-static alttab_pos_t alttab_position = ALTTAB_POS_CENTER;
-
-/* Цвет фона оверлея, [appearance].alttab_bg_color — чёрный по умолчанию
-   (не серый), см. alttab_set_bg_color()/alttab_bg_color(). */
-static double alttab_bg_r = 0.0, alttab_bg_g = 0.0, alttab_bg_b = 0.0;
-
-void alttab_set_bg_color(double r, double g, double b) {
-    alttab_bg_r = r;
-    alttab_bg_g = g;
-    alttab_bg_b = b;
-}
-
-xcb_render_color_t alttab_bg_color(void) {
-    return xrender_color_rgba(alttab_bg_r, alttab_bg_g, alttab_bg_b, 1.0);
-}
-
 /* Раньше сетку можно было переключить в режим с подписями WM_CLASS под
    иконками. Подписи убраны насовсем — это было единственное место в
    проекте, где требовался рендер текста; теперь alt-tab и весь
@@ -69,31 +47,12 @@ xcb_render_color_t alttab_bg_color(void) {
    заливки и альфа-блит SVG-иконок через XRender. Сетка всегда строго
    "только иконки". */
 
-void alttab_set_position(const char *position) {
-    if (!position) { alttab_position = ALTTAB_POS_CENTER; return; }
-    if (strcasestr(position, "top"))         alttab_position = ALTTAB_POS_TOP;
-    else if (strcasestr(position, "bottom")) alttab_position = ALTTAB_POS_BOTTOM;
-    else                                      alttab_position = ALTTAB_POS_CENTER;
-}
-
 xcb_window_t alttab_overlay_window(void) {
     return active ? overlay : (xcb_window_t)XCB_NONE;
 }
 
-/* Грабим Tab+Alt на root сразу в четырёх вариантах — с учётом того, что
-   NumLock/CapsLock тоже являются модификаторами и иначе перехватят граб. */
-static void grab_tab(xcb_connection_t *conn, xcb_screen_t *screen) {
-    uint16_t numlock = config_numlock_mask();
-    uint16_t extra[] = {0, XCB_MOD_MASK_LOCK, numlock,
-                         (uint16_t)(XCB_MOD_MASK_LOCK | numlock)};
-    for (size_t i = 0; i < sizeof(extra) / sizeof(extra[0]); i++) {
-        xcb_grab_key(conn, 1, screen->root, XCB_MOD_MASK_1 | extra[i], tab_keycode,
-                     XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC);
-    }
-}
-
 void alttab_init(xcb_connection_t *conn, xcb_screen_t *screen) {
-    keysyms = xcb_key_symbols_alloc(conn);
+    xcb_key_symbols_t *keysyms = xcb_key_symbols_alloc(conn);
     if (!keysyms) return;
 
     xcb_keycode_t *kc;
@@ -110,8 +69,9 @@ void alttab_init(xcb_connection_t *conn, xcb_screen_t *screen) {
     kc = xcb_key_symbols_get_keycode(keysyms, XK_Escape);
     if (kc) { esc_keycode = kc[0]; free(kc); }
 
-    if (tab_keycode) grab_tab(conn, screen);
-    xcb_flush(conn);
+    xcb_key_symbols_free(keysyms);
+
+    config_grab_key(conn, screen, XCB_MOD_MASK_1, tab_keycode, XCB_GRAB_MODE_ASYNC);
 }
 
 /* Собирает снимок текущих управляемых окон и открывает оверлей по центру
@@ -134,7 +94,7 @@ static int alttab_open(xcb_connection_t *conn, xcb_screen_t *screen) {
 
     int rows, cols;
     alttab_render_grid_size(snapshot_count, &rows, &cols);
-    int cell_size = alttab_render_cell_size();
+    int cell_size = g_config.alttab_icon_size;
     overlay_w = (uint16_t)(cols * (cell_size + ALTTAB_CELL_GAP) + ALTTAB_CELL_GAP);
     overlay_h = (uint16_t)(rows * (cell_size + ALTTAB_CELL_GAP) + ALTTAB_CELL_GAP);
 
@@ -147,7 +107,7 @@ static int alttab_open(xcb_connection_t *conn, xcb_screen_t *screen) {
 
     int16_t ox = (int16_t)((scr_w - overlay_w) / 2);
     int16_t oy;
-    switch (alttab_position) {
+    switch (g_config.alttab_position) {
         case ALTTAB_POS_TOP:    oy = 40; break;
         case ALTTAB_POS_BOTTOM: oy = (int16_t)(scr_h - overlay_h - 40); break;
         default:                oy = (int16_t)((scr_h - overlay_h) / 2); break;
@@ -168,11 +128,11 @@ static int alttab_open(xcb_connection_t *conn, xcb_screen_t *screen) {
     uint32_t stack_mode = XCB_STACK_MODE_ABOVE;
     xcb_configure_window(conn, overlay, XCB_CONFIG_WINDOW_STACK_MODE, &stack_mode);
     xcb_map_window(conn, overlay);
-    xcb_flush(conn);
 
-    overlay_picture = xrender_create_picture_for_visual(conn, overlay, screen->root_visual);
+    overlay_picture = xrender_create_window_picture(conn, overlay);
 
-    selected = 0;
+    /* первым выбирается предыдущее окно */
+    selected = (snapshot_count > 1 && window_focused_client(conn)) ? 1 : 0;
     active = 1;
     alttab_render_draw(conn, overlay_picture, overlay_w, overlay_h, snapshot, snapshot_count, selected);
     return 1;
@@ -190,7 +150,6 @@ static void alttab_close(xcb_connection_t *conn) {
         overlay = XCB_NONE;
     }
     active = 0;
-    xcb_flush(conn);
 }
 
 void alttab_handle_key_press(xcb_connection_t *conn, xcb_screen_t *screen,
@@ -232,7 +191,6 @@ void alttab_handle_key_release(xcb_connection_t *conn, xcb_screen_t *screen,
         uint32_t stack_mode = XCB_STACK_MODE_ABOVE;
         xcb_configure_window(conn, chosen->frame, XCB_CONFIG_WINDOW_STACK_MODE, &stack_mode);
         window_set_focus(conn, screen, chosen);
-        xcb_flush(conn);
     }
 }
 

@@ -1,7 +1,7 @@
 PKGS    = xcb xcb-keysyms xcb-cursor xcb-render
 PREFIX ?= /usr/local
 CFLAGS ?= -O2
-override CFLAGS += -std=c11 -Wall -Wextra $(shell pkg-config --cflags $(PKGS))
+override CFLAGS += -std=c11 -Wall -Wextra -MMD -MP $(shell pkg-config --cflags $(PKGS))
 LDLIBS  = $(shell pkg-config --libs $(PKGS)) -lm
 
 SRC = $(wildcard src/*.c)
@@ -25,4 +25,6 @@ install: all
 	install -m 644 LICENSE $(DESTDIR)$(PREFIX)/share/doc/qswm/LICENSE
 
 clean:
-	rm -f $(OBJ) $(BIN)
+	rm -f $(OBJ) $(OBJ:.o=.d) $(BIN)
+
+-include $(OBJ:.o=.d)

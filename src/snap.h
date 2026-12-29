@@ -20,17 +20,4 @@ void snap_init(xcb_connection_t *conn, xcb_screen_t *screen);
 int snap_handle_key_press(xcb_connection_t *conn, xcb_screen_t *screen,
                            xcb_key_press_event_t *e);
 
-/* Обрабатывает KeyRelease стрелок — снимает бит с "зажатой" маски,
-   чтобы следующее нажатие стрелки началось не с накопленного состояния
-   уже отпущенных клавиш. Саму геометрию окна при отпускании не меняет. */
-void snap_handle_key_release(xcb_key_release_event_t *e);
-
-/* Сообщает snap.c, что client_t по адресу c только что освобождён
-   (window_unmanage()/window_withdraw()). Если накопленная маска
-   held_mask относилась именно к этому клиенту, обнуляет её вместе с
-   held_client — без этого held_client остаётся висячим указателем,
-   который сравнивается (хоть и не разыменовывается) в
-   snap_handle_key_press() при следующем нажатии стрелки. */
-void snap_client_removed(client_t *c);
-
 #endif

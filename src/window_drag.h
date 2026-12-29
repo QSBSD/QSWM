@@ -20,8 +20,7 @@ void window_drag_button_rects(uint16_t frame_width, xcb_rectangle_t *close,
    тащит окно мышью, а хоткей close/kill убил его в этот момент —
    указатель захвачен, но клавиатура нет), обнуляет g_window_drag,
    чтобы последующие XCB_MOTION_NOTIFY/XCB_BUTTON_RELEASE не разыменовывали
-   уже освобождённый client_t (use-after-free). Аналог snap_client_removed()
-   в snap.c. Если drag был активен, дополнительно снимает active pointer
+   уже освобождённый client_t (use-after-free). Если drag был активен, дополнительно снимает active pointer
    grab (xcb_ungrab_pointer) — иначе указатель останется захваченным
    навсегда, т.к. дошедший позже XCB_BUTTON_RELEASE увидит mode==DRAG_NONE
    и не вызовет xcb_ungrab_pointer сам. */

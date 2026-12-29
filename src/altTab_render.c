@@ -1,20 +1,10 @@
 #include <xcb/xcb.h>
 #include <xcb/render.h>
 #include "altTab_render.h"
-#include "altTab.h"
+#include "config.h"
 #include "window.h"
 #include "icons.h"
 #include "xrender_util.h"
-
-static int alttab_cell_size = ALTTAB_CELL_SIZE_DEFAULT;
-
-void alttab_render_set_cell_size(int size) {
-    alttab_cell_size = (size > 0) ? size : ALTTAB_CELL_SIZE_DEFAULT;
-}
-
-int alttab_render_cell_size(void) {
-    return alttab_cell_size;
-}
 
 void alttab_render_grid_size(int item_count, int *out_rows, int *out_cols) {
     int rows = item_count < ALTTAB_MAX_ROWS ? item_count : ALTTAB_MAX_ROWS;
@@ -24,12 +14,11 @@ void alttab_render_grid_size(int item_count, int *out_rows, int *out_cols) {
     *out_cols = cols;
 }
 
-/* Прямоугольник ячейки с индексом idx внутри сетки. Высота строки —
-   alttab_render_cell_size(). */
+/* Прямоугольник ячейки с индексом idx внутри сетки. */
 static void cell_rect(int idx, int rows, int *out_x, int *out_y) {
     int col = idx / rows;
     int row = idx % rows;
-    int size = alttab_cell_size;
+    int size = g_config.alttab_icon_size;
     *out_x = ALTTAB_CELL_GAP + col * (size + ALTTAB_CELL_GAP);
     *out_y = ALTTAB_CELL_GAP + row * (size + ALTTAB_CELL_GAP);
 }
@@ -45,9 +34,9 @@ void alttab_render_draw(xcb_connection_t *conn, xcb_render_picture_t overlay_pic
        что в буфере окна уже есть, — при повторных перерисовках (Tab
        внутри одной сессии) это фактический фон предыдущего кадра, так
        что итоговый цвет остаётся стабильным. */
-    xcb_render_color_t bg = alttab_bg_color();
     xcb_rectangle_t bg_rect = { 0, 0, overlay_w, overlay_h };
-    xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_OVER, overlay_picture, bg, 1, &bg_rect);
+    xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_OVER, overlay_picture,
+                                g_config.alttab_bg_color, 1, &bg_rect);
 
     int rows, cols;
     alttab_render_grid_size(snapshot_count, &rows, &cols);
@@ -71,7 +60,7 @@ void alttab_render_draw(xcb_connection_t *conn, xcb_render_picture_t overlay_pic
             xcb_render_color_t white = xrender_color_rgba(1.0, 1.0, 1.0, 1.0);
             int16_t bx = (int16_t)(x - ALTTAB_SEL_BORDER);
             int16_t by = (int16_t)(y - ALTTAB_SEL_BORDER);
-            uint16_t bs = (uint16_t)(alttab_cell_size + 2 * ALTTAB_SEL_BORDER);
+            uint16_t bs = (uint16_t)(g_config.alttab_icon_size + 2 * ALTTAB_SEL_BORDER);
             xcb_rectangle_t border_rects[4] = {
                 { bx, by, bs, ALTTAB_SEL_BORDER },                                   /* верх */
                 { bx, (int16_t)(by + bs - ALTTAB_SEL_BORDER), bs, ALTTAB_SEL_BORDER }, /* низ */
@@ -83,12 +72,10 @@ void alttab_render_draw(xcb_connection_t *conn, xcb_render_picture_t overlay_pic
 
         /* Иконка приложения (пункт 7): SVG через nanosvg/XRender (icons.c),
            найденная по WM_CLASS окна. Если не найдена — заглушка. */
-        if (!icons_draw(overlay_picture, c->app_class, (int16_t)x, (int16_t)y, (uint16_t)alttab_cell_size)) {
+        if (!icons_draw(overlay_picture, c->icon_path, (int16_t)x, (int16_t)y, (uint16_t)g_config.alttab_icon_size)) {
             xcb_render_color_t fallback = xrender_color_rgba(0.30, 0.30, 0.34, 1.0);
-            xcb_rectangle_t icon_rect = { (int16_t)x, (int16_t)y, (uint16_t)alttab_cell_size, (uint16_t)alttab_cell_size };
+            xcb_rectangle_t icon_rect = { (int16_t)x, (int16_t)y, (uint16_t)g_config.alttab_icon_size, (uint16_t)g_config.alttab_icon_size };
             xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_OVER, overlay_picture, fallback, 1, &icon_rect);
         }
     }
-
-    xcb_flush(conn);
 }

@@ -19,10 +19,8 @@
 #include "snap.h"
 #include "cursor.h"
 #include "ewmh.h"
-
-/* Конфигурация хоткеев/оформления, загруженная из ~/.config/QSWM/config.conf
-   (пункт 6). Живёт на протяжении всего цикла wm_run(). */
-static wm_config_t g_config;
+#include "atoms.h"
+#include "xrender_util.h"
 
 void screen_get_size(xcb_connection_t *conn, xcb_screen_t *screen,
                       uint16_t *out_w, uint16_t *out_h) {
@@ -64,7 +62,7 @@ static void wm_dispatch_action(xcb_connection_t *conn, xcb_screen_t *screen,
         if (c) window_toggle_fullscreen(conn, screen, c);
         break;
     case ACTION_LAUNCHER:
-        config_spawn_launcher(&g_config);
+        config_spawn_launcher();
         break;
     case ACTION_EXEC:
         config_spawn_command(exec_cmd);
@@ -108,7 +106,13 @@ static void wm_manage_existing(xcb_connection_t *conn, xcb_screen_t *screen) {
 
         int manage = !ar->override_redirect && ar->map_state == XCB_MAP_STATE_VIEWABLE;
         free(ar);
-        if (manage) window_manage(conn, screen, children[i]);
+        if (!manage) continue;
+        window_manage(conn, screen, children[i]);
+        client_t *c = client_find_by_window(children[i]);
+        if (c) { /* уже открытые окна не разворачиваем заново */
+            c->pending_auto_maximize = 0;
+            c->fs_done = 1;
+        }
     }
 
     free(qr);
@@ -139,28 +143,14 @@ int wm_init(xcb_connection_t *conn, xcb_screen_t *screen) {
 
     cursor_set_default(conn, screen); /* иначе курсор невидим над столом */
 
-    /* Пункт 6: [appearance] из config.conf реально влияет на отрисовку,
-       а не только парсится — размеры декорации и раскладка иконки/кнопок
-       в window.c, позиция оверлея в altTab.c. */
-    window_set_appearance(g_config.titlebar_height, g_config.button_size,
-                           g_config.icon_left);
-    window_set_titlebar_color(g_config.titlebar_color_r, g_config.titlebar_color_g,
-                               g_config.titlebar_color_b);
-    alttab_set_position(g_config.alttab_position);
-    alttab_set_bg_color(g_config.alttab_bg_r, g_config.alttab_bg_g, g_config.alttab_bg_b);
-    alttab_render_set_cell_size(g_config.alttab_icon_size);
-
+    atoms_init(conn);
+    xrender_init(conn, screen);
     ewmh_init(conn, screen);                /* _NET_SUPPORTED и т.п. - см. ewmh.c */
     icons_init(conn, screen);              /* кэш SVG-иконок (пункт 7) */
 
-    /* [icons].dir из config.conf: каталог, где для ЛЮБОГО приложения
-       сначала ищется "{app_class}.svg", раньше системных icon-тем. */
-    if (g_config.icon_dir[0])
-        icons_set_custom_dir(g_config.icon_dir);
-
     alttab_init(conn, screen);
     snap_init(conn, screen);               /* Meta+стрелки / Meta+Tab / Ctrl+Tab */
-    config_grab_keys(conn, screen, &g_config);
+    config_grab_keys(conn, screen);
 
     wm_reap_children();                    /* без этого launcher/autostart копят зомби */
     wm_manage_existing(conn, screen);      /* окна, уже открытые до старта QSWM */
@@ -191,8 +181,7 @@ static void wm_handle_mapping_notify(xcb_connection_t *conn, xcb_screen_t *scree
     xcb_ungrab_key(conn, XCB_GRAB_ANY, screen->root, XCB_MOD_MASK_ANY);
     alttab_init(conn, screen);
     snap_init(conn, screen);
-    config_grab_keys(conn, screen, &g_config);
-    xcb_flush(conn);
+    config_grab_keys(conn, screen);
 }
 
 /* Обрабатывает одно X-событие. Вынесено из wm_run() отдельной функцией,
@@ -225,6 +214,9 @@ static void wm_handle_event(xcb_connection_t *conn, xcb_screen_t *screen,
                ICCCM требует перевести его в WithdrawnState */
             xcb_unmap_notify_event_t *e =
                 (xcb_unmap_notify_event_t *)ev;
+            /* UnmapNotify на root без флага synthetic - следствие нашего же
+               reparent уже открытого окна */
+            if (e->event == screen->root && !(ev->response_type & 0x80)) break;
             window_withdraw(conn, screen, e->window);
             break;
         }
@@ -252,7 +244,7 @@ static void wm_handle_event(xcb_connection_t *conn, xcb_screen_t *screen,
         }
         case XCB_KEY_PRESS: {
             xcb_key_press_event_t *e = (xcb_key_press_event_t *)ev;
-            const keybinding_t *kb = config_find_binding(&g_config, e->state, e->detail);
+            const keybinding_t *kb = config_find_binding(e->state, e->detail);
             if (kb)
                 wm_dispatch_action(conn, screen, kb->action, kb->command);
             else if (!snap_handle_key_press(conn, screen, e))
@@ -260,8 +252,10 @@ static void wm_handle_event(xcb_connection_t *conn, xcb_screen_t *screen,
             break;
         }
         case XCB_KEY_RELEASE:
-            snap_handle_key_release((xcb_key_release_event_t *)ev);
             alttab_handle_key_release(conn, screen, (xcb_key_release_event_t *)ev);
+            break;
+        case XCB_PROPERTY_NOTIFY:
+            window_handle_property_notify(conn, screen, (xcb_property_notify_event_t *)ev);
             break;
         case XCB_MAPPING_NOTIFY:
             wm_handle_mapping_notify(conn, screen, (xcb_mapping_notify_event_t *)ev);
@@ -291,7 +285,7 @@ void wm_run(xcb_connection_t *conn, xcb_screen_t *screen, int exit_fd) {
         int handled_any = 0;
         while ((ev = xcb_poll_for_event(conn))) {
             /* Сжатие MotionNotify (подтормаживание при перетаскивании окна
-               мышью): грэб указателя в window_drag_press.c ставится с
+               мышью): грэб указателя в window_drag.c ставится с
                обычным XCB_EVENT_MASK_POINTER_MOTION (не *_HINT), поэтому
                X-сервер шлёт координату на КАЖДОЕ микро-перемещение мыши. На
                мыши с высокой частотой опроса (500-1000 Гц) события успевают

@@ -2,14 +2,11 @@
 #include <stdlib.h>
 #include "xrender_util.h"
 
-xcb_render_pictformat_t xrender_find_format_for_visual(xcb_connection_t *conn,
-                                                        xcb_visualid_t visual) {
-    xcb_render_query_pict_formats_cookie_t cookie = xcb_render_query_pict_formats(conn);
-    xcb_render_query_pict_formats_reply_t *reply =
-        xcb_render_query_pict_formats_reply(conn, cookie, NULL);
-    if (!reply) return 0;
+static xcb_render_pictformat_t g_root_format = 0;
+static xcb_render_pictformat_t g_argb32_format = 0;
 
-    xcb_render_pictformat_t result = 0;
+static xcb_render_pictformat_t find_format_for_visual(
+        const xcb_render_query_pict_formats_reply_t *reply, xcb_visualid_t visual) {
     xcb_render_pictscreen_iterator_t sit =
         xcb_render_query_pict_formats_screens_iterator(reply);
     for (; sit.rem; xcb_render_pictscreen_next(&sit)) {
@@ -18,25 +15,15 @@ xcb_render_pictformat_t xrender_find_format_for_visual(xcb_connection_t *conn,
         for (; dit.rem; xcb_render_pictdepth_next(&dit)) {
             xcb_render_pictvisual_iterator_t vit =
                 xcb_render_pictdepth_visuals_iterator(dit.data);
-            for (; vit.rem; xcb_render_pictvisual_next(&vit)) {
-                if (vit.data->visual == visual) {
-                    result = vit.data->format;
-                }
-            }
+            for (; vit.rem; xcb_render_pictvisual_next(&vit))
+                if (vit.data->visual == visual) return vit.data->format;
         }
     }
-
-    free(reply);
-    return result;
+    return 0;
 }
 
-xcb_render_pictformat_t xrender_find_argb32_format(xcb_connection_t *conn) {
-    xcb_render_query_pict_formats_cookie_t cookie = xcb_render_query_pict_formats(conn);
-    xcb_render_query_pict_formats_reply_t *reply =
-        xcb_render_query_pict_formats_reply(conn, cookie, NULL);
-    if (!reply) return 0;
-
-    xcb_render_pictformat_t result = 0;
+static xcb_render_pictformat_t find_argb32_format(
+        const xcb_render_query_pict_formats_reply_t *reply) {
     xcb_render_pictforminfo_iterator_t it =
         xcb_render_query_pict_formats_formats_iterator(reply);
     for (; it.rem; xcb_render_pictforminfo_next(&it)) {
@@ -45,24 +32,31 @@ xcb_render_pictformat_t xrender_find_argb32_format(xcb_connection_t *conn) {
             f->direct.red_shift == 16   && f->direct.red_mask   == 0xff &&
             f->direct.green_shift == 8  && f->direct.green_mask == 0xff &&
             f->direct.blue_shift == 0   && f->direct.blue_mask  == 0xff &&
-            f->direct.alpha_shift == 24 && f->direct.alpha_mask == 0xff) {
-            result = f->id;
-            break;
-        }
+            f->direct.alpha_shift == 24 && f->direct.alpha_mask == 0xff)
+            return f->id;
     }
-
-    free(reply);
-    return result;
+    return 0;
 }
 
-xcb_render_picture_t xrender_create_picture_for_visual(xcb_connection_t *conn,
-                                                        xcb_drawable_t drawable,
-                                                        xcb_visualid_t visual) {
-    xcb_render_pictformat_t fmt = xrender_find_format_for_visual(conn, visual);
-    if (!fmt) return XCB_NONE;
+void xrender_init(xcb_connection_t *conn, xcb_screen_t *screen) {
+    xcb_render_query_pict_formats_reply_t *reply = xcb_render_query_pict_formats_reply(
+        conn, xcb_render_query_pict_formats(conn), NULL);
+    if (!reply) return;
+    g_root_format = find_format_for_visual(reply, screen->root_visual);
+    g_argb32_format = find_argb32_format(reply);
+    free(reply);
+}
+
+xcb_render_pictformat_t xrender_argb32_format(void) {
+    return g_argb32_format;
+}
+
+xcb_render_picture_t xrender_create_window_picture(xcb_connection_t *conn,
+                                                    xcb_window_t window) {
+    if (!g_root_format) return XCB_NONE;
 
     xcb_render_picture_t picture = xcb_generate_id(conn);
-    xcb_render_create_picture(conn, picture, drawable, fmt, 0, NULL);
+    xcb_render_create_picture(conn, picture, window, g_root_format, 0, NULL);
     return picture;
 }
 

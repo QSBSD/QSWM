@@ -3,18 +3,18 @@
 
 #include <xcb/xcb.h>
 #include <xcb/render.h>
+#include <time.h>
+#include "icons.h"
 
-/* Значения по умолчанию (пункт 3), используются пока config.conf не
-   загружен или не переопределяет их — см. window_set_appearance(). */
-#define TITLEBAR_HEIGHT_DEFAULT 24
-#define BUTTON_SIZE_DEFAULT     16
 #define BUTTON_MARGIN   4
 #define BUTTON_GAP      4
 
+#define FRAME_BORDER    4   /* рамка для ресайза мышью */
 #define RESIZE_MARGIN   6   /* ширина зоны захвата края для ресайза, px */
 #define MIN_WIDTH       120
 #define MIN_HEIGHT      80
 
+#define TITLE_MAX       256
 #define APP_CLASS_MAX   80  /* WM_CLASS окна — используется для подбора SVG-иконки (icons.c) */
 
 /* Биты региона снэппинга (Meta+стрелки, см. snap.c). Комбинация LEFT|TOP
@@ -31,6 +31,11 @@ typedef struct client {
     int16_t        x, y;     /* позиция frame на экране */
     uint16_t       width, height; /* размер клиентской области (без titlebar) */
     char           app_class[APP_CLASS_MAX]; /* WM_CLASS (class-часть), для icons_draw() */
+    char           icon_path[ICON_PATH_MAX]; /* найденный SVG или "" */
+    icon_source_t  icon_source;
+    time_t         opened_at;  /* когда окно взято под управление */
+    int            fs_done;    /* fullscreen_to_icon уже сработало */
+    char           title[TITLE_MAX]; /* _NET_WM_NAME / WM_NAME, для подбора иконки */
     xcb_render_picture_t deco_picture; /* Picture поверх frame (см. draw_decoration в
                                        window.c), создаётся один раз и живёт всё время
                                        жизни клиента: переиспользуется между
@@ -41,42 +46,13 @@ typedef struct client {
     int            maximized;
     int            minimized;
     int            fullscreen;
-    int16_t        saved_x, saved_y;
-    uint16_t       saved_width, saved_height; /* геометрия до maximize (window_maximize.c) */
-    /* НАЙДЕННЫЙ БАГ: window_fullscreen.c раньше писал/читал ЭТИ ЖЕ поля
-       saved_x/y/width/height, что и window_maximize.c, да ещё и сохранял
-       их условно ("if (!c->maximized)"). Если окно уже было maximized
-       (это дефолт для новых окон - см. pending_auto_maximize) и по нему
-       нажали F11, fullscreen ничего не сохранял (условие ложно), а при
-       повторном F11 подставлял сюда geometry, оставшуюся с САМОГО
-       ПЕРВОГО maximize - "естественный" маленький размер окна при
-       старте, а не тот maximized-размер, что был виден непосредственно
-       перед входом в fullscreen. Внешне это выглядело как "F11 обратно
-       разворачивает окно в его исходное маленькое состояние" (репорт с
-       Minecraft/GLFW: после автоматического maximize у нового окна
-       клики внутри не попадали, ровно до первого переключения F11
-       туда-обратно, после чего процент попадания клика обычно
-       восстанавливается - GLFW пересчитывает своё внутреннее
-       отображение курсора на очередном настоящем resize; но раз F11
-       "туда-обратно" возвращал окно не в maximized, а в исходный
-       маленький размер, второй баг маскировал первый и создавал
-       впечатление, что дело именно в размере).
-       Теперь у fullscreen — отдельные поля ниже, которые всегда
-       сохраняют ТЕКУЩУЮ (а не "естественную") геометрию и флаг
-       maximized перед входом в fullscreen, и полностью восстанавливают
-       оба при выходе. */
-    int16_t        prefs_x, prefs_y;
-    uint16_t       prefs_width, prefs_height; /* геометрия непосредственно до входа в fullscreen */
-    int            prefs_maximized; /* окно было maximized до fullscreen - восстановить это состояние, а не saved_* от maximize */
+    xcb_rectangle_t normal;  /* геометрия вне maximize/snap/fullscreen */
     int            snapped;      /* 0 или маска SNAP_* — текущий регион снэппинга */
-    int16_t        presnap_x, presnap_y;
-    uint16_t       presnap_width, presnap_height; /* геометрия до снэппинга (Ctrl+Tab восстанавливает её) */
-    int            presnap_maximized; /* окно было развёрнуто (□) до Meta+стрелок - Ctrl+Tab должен вернуть его в maximized, а не к "естественному" размеру */
     /* ICCCM WM_NORMAL_HINTS (PMinSize/PMaxSize), см. window_client.c:
        fetch_normal_hints(). min_width/min_height не бывают меньше
        MIN_WIDTH/MIN_HEIGHT (это по-прежнему абсолютный пол WM). max_*
        == 0 означает "не задано клиентом" (нет верхнего предела). Резайз
-       (window_drag_motion.c), ConfigureRequest (window_configure.c) и
+       (window_drag.c), ConfigureRequest (window_configure.c) и
        maximize/fullscreen (window_maximize.c/window_fullscreen.c) обязаны
        эти границы учитывать — иначе, например, окно калькулятора с
        фиксированным размером (min==max) можно растянуть/сжать мышью так,
@@ -94,22 +70,6 @@ typedef struct client {
     int            pending_auto_maximize;
     struct client *next;
 } client_t;
-
-/* Применяет секцию [appearance] из config.conf (пункт 6). Вызывается
-   один раз из wm_init() после config_load(), до первого window_manage().
-   titlebar_height/button_size == 0 -> оставить текущее значение
-   (значение по умолчанию, если вызывается впервые). */
-void window_set_appearance(uint16_t titlebar_height, uint16_t button_size, int icon_left);
-/* Цвет фона titlebar, [appearance].titlebar_color ("#RRGGBB"); по
-   умолчанию чёрный — см. appearance-структуру в window_appearance.c. */
-void window_set_titlebar_color(double r, double g, double b);
-xcb_render_color_t window_titlebar_color(void);
-
-/* Текущие значения из [appearance] (см. window_set_appearance выше) —
-   нужны window_drag.c для расчёта зон захвата ресайза/кнопок. */
-uint16_t window_titlebar_height(void);
-uint16_t window_button_size(void);
-int      window_icon_left(void);
 
 /* Перерисовывает декорацию (titlebar, иконка, кнопки) клиента c —
    вызывается и из window.c (resize/maximize/...), и из window_drag.c
@@ -148,13 +108,13 @@ void window_toggle_fullscreen(xcb_connection_t *conn, xcb_screen_t *screen, clie
 /* Снэппинг окна по Meta+стрелки (см. snap.c). mask — комбинация битов
    SNAP_LEFT/RIGHT/TOP/BOTTOM: одна сторона -> половина экрана, две
    смежные (напр. LEFT|TOP) -> четверть. mask==0 открепляет окно и
-   возвращает его к геометрии до снэппинга (Ctrl+Tab). Если окно было
-   maximized/fullscreen — эти режимы сначала снимаются. */
+   возвращает его к геометрии до снэппинга (Ctrl+Tab). Fullscreen снимается,
+   maximized сохраняется под снэпом и возвращается по Ctrl+Tab. */
 void window_apply_snap(xcb_connection_t *conn, xcb_screen_t *screen, client_t *c, int mask);
 
 /* Ограничивает ширину/высоту (через w,h) диапазоном c->min_width..c->max_width
    и c->min_height..c->max_height (WM_NORMAL_HINTS, см. window.h). Общая
-   точка для window_drag_motion.c (интерактивный ресайз мышью),
+   точка для window_drag.c (интерактивный ресайз мышью),
    window_configure.c (ConfigureRequest) и window_maximize.c/
    window_fullscreen.c (чтобы не растягивать окно с фиксированным
    максимальным размером за его пределы). */
@@ -185,6 +145,22 @@ void window_ungrab_click_to_focus(xcb_connection_t *conn, xcb_window_t win);
    xcb_set_input_focus()+ewmh_set_active_window(). c == NULL — снять
    фокус со всех окон. */
 void window_set_focus(xcb_connection_t *conn, xcb_screen_t *screen, client_t *c);
+
+/* Перечитывает заголовок при смене _NET_WM_NAME/WM_NAME и перерисовывает
+   декорацию. */
+void window_handle_property_notify(xcb_connection_t *conn, xcb_screen_t *screen,
+                                    xcb_property_notify_event_t *e);
+
+/* Разворачивает окно со своей иконкой на весь экран (один раз). */
+void window_apply_fullscreen_rule(xcb_connection_t *conn, xcb_screen_t *screen, client_t *c);
+
+/* Применяет геометрию по c->normal и флагам maximized/snapped/fullscreen. */
+void window_relayout(xcb_connection_t *conn, xcb_screen_t *screen, client_t *c);
+
+/* Толщина рамки: 0 в maximized/fullscreen/snap, иначе FRAME_BORDER. */
+void window_update_border(xcb_connection_t *conn, const client_t *c);
+/* Фокус на последнее использованное несвёрнутое окно, иначе на root. */
+void window_focus_last(xcb_connection_t *conn, xcb_screen_t *screen);
 
 client_t *client_find_by_frame(xcb_window_t frame);
 client_t *client_find_by_window(xcb_window_t win);

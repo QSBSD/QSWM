@@ -25,9 +25,8 @@ QSWM is a minimalist window manager for Xorg that combines the core functionalit
  - `Alt+Tab` - switch windows
 
 **Hotkeys**
-[hotkeys] - 6 built-in actions, one binding per action (a repeated line overrides):
+[hotkeys] - 5 built-in actions, one binding per action (a repeated line overrides):
  - mod - modifier for the section (Alt by default)
- - altTab - window switcher overlay
  - close - close window
  - maximize - maximize/restore
  - minimize - minimize

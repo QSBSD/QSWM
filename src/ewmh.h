@@ -25,19 +25,7 @@
 void ewmh_init(xcb_connection_t *conn, xcb_screen_t *screen);
 void ewmh_cleanup(xcb_connection_t *conn);
 
-/* Перестраивает _NET_CLIENT_LIST/_NET_CLIENT_LIST_STACKING из текущего
-   window_get_clients(). Вызывается только из ewmh_init() (список ещё
-   пуст) - для точечных добавлений/удалений одного окна используйте
-   ewmh_client_added()/ewmh_client_removed() ниже, они не требуют
-   пересборки всего списка на каждое такое событие. */
-void ewmh_update_client_list(xcb_connection_t *conn, xcb_screen_t *screen);
-
-/* Точечно добавляет/удаляет одно окно в кэш _NET_CLIENT_LIST/
-   _NET_CLIENT_LIST_STACKING и сразу переотправляет оба свойства.
-   Вызываются из window_manage()/window_unmanage()/window_withdraw()
-   вместо полного ewmh_update_client_list() - раньше там на каждое
-   такое событие заново обходился весь связный список клиентов ради
-   изменения одного элемента. */
+/* Добавляет/удаляет окно в _NET_CLIENT_LIST и _NET_CLIENT_LIST_STACKING. */
 void ewmh_client_added(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t win);
 void ewmh_client_removed(xcb_connection_t *conn, xcb_screen_t *screen, xcb_window_t win);
 

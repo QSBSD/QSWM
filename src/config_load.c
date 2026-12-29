@@ -1,3 +1,4 @@
+#define _GNU_SOURCE /* strcasestr() */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +12,6 @@
    config_parse.c (config_trim/config_streq_ci/config_parse_combo). */
 
 static wm_action_t action_from_key(const char *key) {
-    if (config_streq_ci(key, "altTab"))    return ACTION_ALTTAB;
     if (config_streq_ci(key, "close"))     return ACTION_CLOSE;
     if (config_streq_ci(key, "maximize"))  return ACTION_MAXIMIZE;
     if (config_streq_ci(key, "minimize"))  return ACTION_MINIMIZE;
@@ -193,24 +193,15 @@ int config_load(const char *path, wm_config_t *cfg) {
                 if (v >= 16 && v <= 256) cfg->alttab_icon_size = (uint16_t)v;
             }
             else if (config_streq_ci(key, "alttab_position")) {
-                strncpy(cfg->alttab_position, val, sizeof(cfg->alttab_position) - 1);
-                cfg->alttab_position[sizeof(cfg->alttab_position) - 1] = '\0';
+                if (strcasestr(val, "top"))         cfg->alttab_position = ALTTAB_POS_TOP;
+                else if (strcasestr(val, "bottom")) cfg->alttab_position = ALTTAB_POS_BOTTOM;
+                else                                cfg->alttab_position = ALTTAB_POS_CENTER;
             }
             else if (config_streq_ci(key, "titlebar_color")) {
-                double r, g, b;
-                if (config_parse_hex_color(val, &r, &g, &b) == 0) {
-                    cfg->titlebar_color_r = r;
-                    cfg->titlebar_color_g = g;
-                    cfg->titlebar_color_b = b;
-                }
+                config_parse_hex_color(val, &cfg->titlebar_color);
             }
             else if (config_streq_ci(key, "alttab_bg_color")) {
-                double r, g, b;
-                if (config_parse_hex_color(val, &r, &g, &b) == 0) {
-                    cfg->alttab_bg_r = r;
-                    cfg->alttab_bg_g = g;
-                    cfg->alttab_bg_b = b;
-                }
+                config_parse_hex_color(val, &cfg->alttab_bg_color);
             }
         } else if (config_streq_ci(section, "exec")) {
             /* "combo = shell-команда", напр. "A-Z = okr". Комбинация
@@ -223,13 +214,15 @@ int config_load(const char *path, wm_config_t *cfg) {
         } else if (config_streq_ci(section, "icons")) {
             /* "dir = /каталог" - единственный ключ секции: каталог, где
                для ЛЮБОГО приложения ищется "{app_class}.svg"/нижний
-               регистр (см. icons_set_custom_dir() в icons.c). */
+               регистр (см. find_custom_dir_path() в icons.c). */
             if (config_streq_ci(key, "dir")) {
                 strncpy(cfg->icon_dir, val, sizeof(cfg->icon_dir) - 1);
                 cfg->icon_dir[sizeof(cfg->icon_dir) - 1] = '\0';
             }
         } else if (config_streq_ci(section, "general")) {
-            if (config_streq_ci(key, "launcher_cmd")) {
+            if (config_streq_ci(key, "fullscreen_to_icon")) {
+                cfg->fullscreen_to_icon = config_streq_ci(val, "true");
+            } else if (config_streq_ci(key, "launcher_cmd")) {
                 strncpy(cfg->launcher_cmd, val, sizeof(cfg->launcher_cmd) - 1);
                 cfg->launcher_cmd[sizeof(cfg->launcher_cmd) - 1] = '\0';
             }

@@ -3,8 +3,8 @@
 
 #include "config.h"
 
-/* Запускает cfg->launcher_cmd в фоне (fork + execl("/bin/sh", "-c", ...)). */
-void config_spawn_launcher(const wm_config_t *cfg);
+/* Запускает g_config.launcher_cmd в фоне (fork + execl("/bin/sh", "-c", ...)). */
+void config_spawn_launcher(void);
 
 /* Запускает произвольную команду в фоне тем же способом, что и
    config_spawn_launcher() - используется для ACTION_EXEC (секция
